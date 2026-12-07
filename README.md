@@ -6,6 +6,8 @@ Full-stack app for the Codibly IT Academy 2026 recruitment task. It has three ta
 2. **Najlepsze okno** — the cleanest 1–6 hour window for charging an EV in the next two days.
 3. **Rezerwacje** — pick a charger, book it, see all bookings and cancel them.
 
+On top of the task requirements I added one thing of my own: while booking, the form shows **how much clean energy the chosen slot has**, so the user can decide on their own whether that percentage is good enough for them. Details in [My own addition](#my-own-addition--clean-energy--for-a-chosen-slot).
+
 The backend asks the [Carbon Intensity API](https://carbon-intensity.github.io/api-definitions/?shell#get-generation-from-to) for the energy data and PostgreSQL for the reservations. The frontend only talks to our backend, never to the external API.
 
 > There is no live version right now. The app runs locally, and it will be deployed as a fresh Vercel project later.
@@ -39,18 +41,33 @@ npm run db:schema
 
 That runs `db/schema.sql` with `psql`. If you do not have `psql`, just paste the contents of [db/schema.sql](backend/db/schema.sql) into the SQL editor of your database provider.
 
-### 3. Add a few chargers
+### 3. Add the sample chargers
 
-The app has no admin screen, so chargers are inserted once with SQL. **Without this the booking form has an empty charger list.**
+**Without this the booking form has an empty charger list.** There is no admin screen, so the chargers come from one script:
 
-```sql
-INSERT INTO chargers (name, location) VALUES
-  ('10 Clipstone Street (Shell Recharge)', 'Clipstone Street, London'),
-  ('London - Canary Wharf Supercharger',   'Canada Square, London'),
-  ('London-Westfield Supercharger',        'Ariel Way, London'),
-  ('North Greenwich Supercharger',         'Waterview Drive, London'),
-  ('TotalEnergies',                        'Southwood Lawn Road, London');
+```bash
+npm run db:seed
 ```
+
+That runs [db/seed.sql](backend/db/seed.sql), which adds these five chargers:
+
+| Name | Location |
+| :--- | :--- |
+| 10 Clipstone Street (Shell Recharge) | Clipstone Street, London |
+| London - Canary Wharf Supercharger | Canada Square, London |
+| London-Westfield Supercharger | Ariel Way, London |
+| North Greenwich Supercharger | Waterview Drive, London |
+| TotalEnergies | Southwood Lawn Road, London |
+
+The script checks the name first, so you can run it as many times as you want and it never creates duplicates (the second run reports `INSERT 0 0`). Reservations are not touched.
+
+If you do not have `psql`, paste [db/seed.sql](backend/db/seed.sql) into the SQL editor of your provider instead.
+
+> Both `db:schema` and `db:seed` read `$DATABASE_URL` from your shell, not from `.env`. Put the URL in single quotes, otherwise the `&` inside it breaks the command:
+>
+> ```bash
+> export DATABASE_URL='postgresql://user:password@host:5432/dbname?sslmode=require&channel_binding=require'
+> ```
 
 ### 4. Start both apps
 
@@ -179,7 +196,7 @@ The response also says how many intervals each day had, so you can see when the 
 - The user picks any free slot; it does not have to be the cleanest window.
 - Reservations are stored in PostgreSQL.
 - There are no user accounts, so `GET /api/reservations` returns **all** reservations and anybody can cancel any of them — that is what the task asks for.
-- While the form is being filled in, the app shows the clean share of the chosen time frame. It is fetched from `/api/clean-share` on every change of date or duration. Dates further away than the forecast answer `clean: null` and the form says no data is available yet.
+- While the form is being filled in, the app shows the clean share of the chosen time frame — that is my own addition, described [below](#my-own-addition--clean-energy--for-a-chosen-slot).
 - The booking form uses local browser time (`datetime-local`). It is converted with `toISOString()` before sending, so the backend always gets UTC.
 
 **Overlap rule.** Two reservations of the same charger clash only when they really share time:
@@ -195,12 +212,45 @@ Because both comparisons are strict, `10:00–11:00` and `11:00–12:00` do **no
 
 ---
 
+## My own addition — clean energy % for a chosen slot
+
+The task says a reservation does **not** have to match the cleanest window. That is fine, but then the user has no idea what they are buying — they only see free/busy. So I added one small thing that the task does not ask for: the booking form tells you **what percentage of the energy in your chosen slot is clean**.
+
+The task had the data and the calculation already, so this is just reusing them for one specific time frame instead of "the best one".
+
+**How you see it.** In the reservation form, every time you change the date or the number of hours, a green box under the button says:
+
+> **60.6% czystej energii** w tym terminie (4 z 4 interwałów półgodzinnych).
+
+It refreshes by itself — there is no "check" button. If the chosen date is too far away it says instead:
+
+> Brak danych o czystej energii dla tego terminu — API podaje prognozę tylko na około 48 godzin do przodu.
+
+**Why it helps.** The user is not forced into the "best" window, but they are no longer choosing blind. If 25% is fine for them (night charging, they just want the car full by morning) they book it; if they want the greenest hour, they can see that this slot is worse and pick another. The decision stays with the user, only now it is an informed one.
+
+**How it works.** `GET /api/clean-share?from=2026-12-09T10:00:00Z&hours=2` (a real answer):
+
+```json
+{ "from": "2026-12-09T10:00:00Z", "hours": 2, "intervals": 4, "expected": 4, "clean": 60.6 }
+```
+
+- `intervals` is how many half-hour intervals the API actually returned, `expected` is how many the slot needs (`hours × 2`). When they differ, the number is an average of less data — the UI shows `4 z 4`, so nothing is hidden.
+- The start is rounded **down** to the nearest half hour, because the API only knows full and half hours.
+- `clean` is `null` (not `0`!) when the API has no forecast for that time yet. Zero would look like "dirty energy" and that would be a lie.
+- The clean fuels, the averaging and the one-decimal rounding are the **same functions** as in [task 1](#1-energy-mix) and [task 2](#2-best-charging-window), so `60.6%` in the reservation form means exactly the same as `60.6%` anywhere else.
+
+It is also the only place where the app asks the backend a question based on what the user is typing, instead of what the page needs on load. That is why it is tested from both sides (see [Tests](#tests)): the backend for the rounding and the boundaries of the slot (`bestChargingWindow.test.ts`), the frontend for the box itself — `60.6%` shown, "no data" shown, and an error shown (`Reservations.test.tsx`).
+
+---
+
 ## Database
 
-Two tables, see [backend/db/schema.sql](backend/db/schema.sql):
+Two tables, created by [backend/db/schema.sql](backend/db/schema.sql):
 
 - `chargers` — `id`, `name`, `location`.
 - `reservations` — `id`, `charger_id`, `start_time`, `end_time`, plus `CHECK (end_time > start_time)`.
+
+The five sample chargers come from [backend/db/seed.sql](backend/db/seed.sql) (`npm run db:seed`). It inserts only the names that are not there yet, so running it twice is harmless and your own chargers are never removed.
 
 The "no overlap" rule is checked in the backend before the `INSERT`, not by the database. That is simple and enough for this task, but two requests arriving in the same millisecond could still double-book. The production fix is a PostgreSQL exclusion constraint (`EXCLUDE USING gist` with `btree_gist`).
 
@@ -211,7 +261,9 @@ The "no overlap" rule is checked in the backend before the `INSERT`, not by the 
 ```text
 .
 ├── backend/
-│   ├── db/schema.sql              # the two tables
+│   ├── db/
+│   │   ├── schema.sql             # the two tables
+│   │   └── seed.sql               # sample chargers
 │   ├── src/
 │   │   ├── index.ts               # Express app, all endpoints
 │   │   ├── energyMix.ts           # task 1
@@ -252,7 +304,7 @@ The rule I followed: **test what is easy to get subtly wrong and expensive when 
 | :--- | :--- | :--- |
 | `backend/tests/reservationRules.test.ts` | `hours` = 1…6 accepted, `0/7/-1/2.5/NaN` rejected; start exactly "now" allowed, a minute ago not; overlap in both directions, touching slots are **not** an overlap | A wrong comparison blocks a free charger or double-books a busy one — the two things users complain about |
 | `backend/tests/chargerReservations.test.ts` | with a mocked `pg`: `400` without touching the DB, `409` when a clash exists (and no `INSERT`), exact SQL parameters, `23503`/`22P02` → `404`, `true`/`false` from `rowCount` | "This slot is already booked" is decided in code, not by the schema, so it needs its own test |
-| `backend/tests/bestChargingWindow.test.ts` | the two API boundaries (interval ending at `from`, interval starting at the window end), `hours=6` → 12 intervals, `clean: null` when there is no forecast, ties, window at the end of day two | A wrong filter does not throw — it silently shifts the average and recommends the wrong window |
+| `backend/tests/bestChargingWindow.test.ts` | the two API boundaries (interval ending at `from`, interval starting at the window end), `hours=6` → 12 intervals, `clean: null` when there is no forecast, ties, window at the end of day two; plus `getCleanShare` — start rounded down to the half hour, the same boundaries, `hours=6` → 12 intervals, `null` for a date the API does not cover, `502` bubbling up | A wrong filter does not throw — it silently shifts the average and recommends the wrong window, and the same happens to the % shown in the booking form |
 | `backend/tests/energyMix.test.ts` | dividing by the intervals actually received (47 vs 48), rounding to one decimal, `clean` from only the five clean fuels, days sorted even if the API sends them shuffled | These are silent wrong numbers on a dashboard |
 | `frontend/tests/api.test.ts` | URL and query building, `POST` body and headers, `409/400/404` becoming `{ ok: false, status }` | It is the only file that knows the backend contract; a bug here breaks every screen |
 | `frontend/tests/Reservations.test.tsx` | clean-share preview (`40.6%` and `clean: null`), list refresh after booking and cancelling, every error message, cancel asks for confirmation and "no" calls nothing | These are the places where a bug changes what the user does |
@@ -273,6 +325,7 @@ Sanity check: I broke the code on purpose (`<` → `<=` in the overlap rule and 
 | :--- | :--- | :--- |
 | `backend/` | `npm run dev` | Server with auto-reload |
 | `backend/` | `npm run db:schema` | Creates the tables |
+| `backend/` | `npm run db:seed` | Adds the five sample chargers (safe to repeat) |
 | `backend/` | `npm test` | Backend tests |
 | `backend/` | `npx tsc --noEmit` | Type-check only |
 | `frontend/` | `npm run dev` | Dev server |
