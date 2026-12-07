@@ -1,0 +1,3 @@
+{
+  "buildCommand": "echo \"Vercel compiles TypeScript for Express itself - no tsc build needed\""
+}

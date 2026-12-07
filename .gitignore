@@ -1,0 +1,5 @@
+# macOS
+.DS_Store
+
+# Vercel CLI trzyma tu ID projektu - nie commitujemy
+.vercel
