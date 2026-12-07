@@ -6,17 +6,26 @@ Full-stack app for the Codibly IT Academy 2026 recruitment task. It has three ta
 2. **Najlepsze okno** — the cleanest 1–6 hour window for charging an EV in the next two days.
 3. **Rezerwacje** — pick a charger, book it, see all bookings and cancel them.
 
-On top of the task requirements I added one thing of my own: while booking, the form shows **how much clean energy the chosen slot has**, so the user can decide on their own whether that percentage is good enough for them. Details in [My own addition](#my-own-addition--clean-energy--for-a-chosen-slot).
+On top of the task requirements I added one thing of my own: while booking, the form shows **how much clean energy the chosen slot has**, so the user can decide on their own whether that percentage is good enough for them. Details in [Additions of my own](#additions-of-my-own).
 
 The backend asks the [Carbon Intensity API](https://carbon-intensity.github.io/api-definitions/?shell#get-generation-from-to) for the energy data and PostgreSQL for the reservations. The frontend only talks to our backend, never to the external API.
 
-> There is no live version right now. The app runs locally, and it will be deployed as a fresh Vercel project later.
+## Links
+
+|                 |                                              |
+| :-------------- | :------------------------------------------- | --- |
+| **Application** | https://recruitment-codibly.vercel.app/      |
+| **API**         | https://recruitment-codibly-7j5k.vercel.app/ |     |
+
+Both apps run on **Vercel** (two separate projects, one per folder), the database is **Neon** PostgreSQL.
+
+> The repository link is the only thing left to fill in.
 
 ---
 
 ## How to run it locally
 
-You need **Node.js 20+** and a **PostgreSQL** database (Neon, Supabase or a local Postgres — any of them works).
+You need **Node.js 20+** and **PostgreSQL** (Neon, Supabase or a local Postgres — any of them works). The deployed version uses Neon; the connection string is the same one you put in `backend/.env`.
 
 ### 1. Backend
 
@@ -51,13 +60,13 @@ npm run db:seed
 
 That runs [db/seed.sql](backend/db/seed.sql), which adds these five chargers:
 
-| Name | Location |
-| :--- | :--- |
-| 10 Clipstone Street (Shell Recharge) | Clipstone Street, London |
-| London - Canary Wharf Supercharger | Canada Square, London |
-| London-Westfield Supercharger | Ariel Way, London |
-| North Greenwich Supercharger | Waterview Drive, London |
-| TotalEnergies | Southwood Lawn Road, London |
+| Name                                 | Location                    |
+| :----------------------------------- | :-------------------------- |
+| 10 Clipstone Street (Shell Recharge) | Clipstone Street, London    |
+| London - Canary Wharf Supercharger   | Canada Square, London       |
+| London-Westfield Supercharger        | Ariel Way, London           |
+| North Greenwich Supercharger         | Waterview Drive, London     |
+| TotalEnergies                        | Southwood Lawn Road, London |
 
 The script checks the name first, so you can run it as many times as you want and it never creates duplicates (the second run reports `INSERT 0 0`). Reservations are not touched.
 
@@ -92,20 +101,50 @@ VITE_API_URL=https://your-backend.example.com
 
 ---
 
+## Key design decisions
+
+These are the choices that shaped the code. Each one was picked to keep the app small and predictable, not to show off.
+
+**Backend is four files, one per task.** `index.ts` only maps URLs to functions; `energyMix.ts`, `bestChargingWindow.ts` and `chargerReservations.ts` hold all the logic, one task each. Nothing is shared between them, so a bug in reservations cannot break the energy mix, and each file can be tested on its own. `index.ts` has no logic, so there is nothing in it worth testing.
+
+**Percentages are divided by the intervals the API actually returned, not by a hard-coded 48.** The forecast is short and the last day of the response is often incomplete. Dividing by 48 would silently give a total below 100%; dividing by what arrived keeps every day at 100%, and the response says how many intervals were used so the difference is visible instead of hidden.
+
+**Rounding happens once, in the backend, to one decimal place.** `%` values with ten decimal places are noise on a dashboard, and rounding in two places produces numbers that do not add up (`40.5 + 59.6 = 100.1`). Window comparisons also use the rounded score, so two windows that would display as `74.7` are treated as a tie instead of one of them winning by `0.04`.
+
+**A reservation is a start plus a number of hours; the end is computed in the backend.** The client cannot send an end that disagrees with the start, and validation only has to check one boundary. It also makes the overlap test a single SQL comparison instead of two range formats.
+
+**Overlap is checked in SQL with strict `<` and `>`, not with a database constraint.** Strict comparisons mean `10:00–11:00` and `11:00–12:00` do not clash — the charger is free again at 11:00, which is what a user expects. A `CHECK` constraint could not express "no overlap against other rows"; the real production answer is a PostgreSQL exclusion constraint, and I chose to leave it out and document it rather than add a dependency for a case this task never hits.
+
+**Missing forecast is `null`, never `0`.** The API only knows about the next ~48 hours. Returning `0%` for a date beyond that would look like "the grid is dirty" and push the user to the wrong decision, so the value is `null` and the UI says there is no data yet.
+
+**UTC everywhere in the backend, local time only in the form.** Every stored and compared time is ISO-8601 UTC, so there is one format and no DST arithmetic. The browser shows a local `datetime-local` input (what people expect) and converts with `toISOString()` before sending.
+
+**One calculation, three features.** The clean-share number in the reservation form comes from the same helpers as task 1 and task 2, so `60.6%` means the same thing on every tab. Re-implementing it for the form would have been the easiest way to make the tabs disagree.
+
+**Chargers come from a repeatable SQL script, not from application code.** The task requires sample data in the database, and the app has no admin screen, so seeding belongs next to the schema. The script inserts only names that are not there yet, which makes it safe to run on every environment and impossible to turn into duplicated chargers.
+
+**Two independent apps, no build orchestration.** `backend/` and `frontend/` each have their own `package.json`, and there is no root tool, monorepo setup or Docker. It is the least machinery that still deploys cleanly, and it keeps the README short.
+
+**Tests live in `tests/`, never next to the code.** `src/` then contains exactly what ships, the production build needs no per-file exclusions, and it is obvious at a glance what is code and what is a test.
+
+**No user accounts.** The task asks for "the user's reservations" without login, so all reservations are listed and any can be cancelled. Adding auth would have changed the data model without being asked for it.
+
+---
+
 ## Endpoints
 
 Everything lives under `/api`. All times are ISO-8601 in **UTC**.
 
-| Method | Endpoint | What it returns |
-| :--- | :--- | :--- |
-| `GET` | `/api/health` | `{ "status": "ok" }` |
-| `GET` | `/api/energy-mix` | Average fuel shares for three days. |
-| `GET` | `/api/best-window?hours=1..6` | The cleanest charging window(s). `400` on a bad `hours`. |
-| `GET` | `/api/clean-share?from=...&hours=1..6` | Clean share of one chosen time frame (`clean: null` when there is no forecast yet). |
-| `GET` | `/api/chargers` | All chargers. |
-| `GET` | `/api/reservations` | All reservations, earliest first. |
-| `POST` | `/api/reservations` | Create one. `201` ok, `400` bad input, `404` unknown charger, `409` already booked. |
-| `DELETE` | `/api/reservations/:id` | Cancel one. `204` ok, `404` not found. |
+| Method   | Endpoint                               | What it returns                                                                     |
+| :------- | :------------------------------------- | :---------------------------------------------------------------------------------- |
+| `GET`    | `/api/health`                          | `{ "status": "ok" }`                                                                |
+| `GET`    | `/api/energy-mix`                      | Average fuel shares for three days.                                                 |
+| `GET`    | `/api/best-window?hours=1..6`          | The cleanest charging window(s). `400` on a bad `hours`.                            |
+| `GET`    | `/api/clean-share?from=...&hours=1..6` | Clean share of one chosen time frame (`clean: null` when there is no forecast yet). |
+| `GET`    | `/api/chargers`                        | All chargers.                                                                       |
+| `GET`    | `/api/reservations`                    | All reservations, earliest first.                                                   |
+| `POST`   | `/api/reservations`                    | Create one. `201` ok, `400` bad input, `404` unknown charger, `409` already booked. |
+| `DELETE` | `/api/reservations/:id`                | Cancel one. `204` ok, `404` not found.                                              |
 
 Example — `GET /api/energy-mix` (a real answer, one of the three days):
 
@@ -196,7 +235,7 @@ The response also says how many intervals each day had, so you can see when the 
 - The user picks any free slot; it does not have to be the cleanest window.
 - Reservations are stored in PostgreSQL.
 - There are no user accounts, so `GET /api/reservations` returns **all** reservations and anybody can cancel any of them — that is what the task asks for.
-- While the form is being filled in, the app shows the clean share of the chosen time frame — that is my own addition, described [below](#my-own-addition--clean-energy--for-a-chosen-slot).
+- While the form is being filled in, the app shows the clean share of the chosen time frame — that is my own addition, described in [Additions of my own](#additions-of-my-own).
 - The booking form uses local browser time (`datetime-local`). It is converted with `toISOString()` before sending, so the backend always gets UTC.
 
 **Overlap rule.** Two reservations of the same charger clash only when they really share time:
@@ -212,7 +251,11 @@ Because both comparisons are strict, `10:00–11:00` and `11:00–12:00` do **no
 
 ---
 
-## My own addition — clean energy % for a chosen slot
+## Additions of my own
+
+The task asks for any extras to be listed, so this section is the list. There is one, and it is described in full below.
+
+### 1. Clean energy % for the chosen slot
 
 The task says a reservation does **not** have to match the cleanest window. That is fine, but then the user has no idea what they are buying — they only see free/busy. So I added one small thing that the task does not ask for: the booking form tells you **what percentage of the energy in your chosen slot is clean**.
 
@@ -231,7 +274,13 @@ It refreshes by itself — there is no "check" button. If the chosen date is too
 **How it works.** `GET /api/clean-share?from=2026-12-09T10:00:00Z&hours=2` (a real answer):
 
 ```json
-{ "from": "2026-12-09T10:00:00Z", "hours": 2, "intervals": 4, "expected": 4, "clean": 60.6 }
+{
+  "from": "2026-12-09T10:00:00Z",
+  "hours": 2,
+  "intervals": 4,
+  "expected": 4,
+  "clean": 60.6
+}
 ```
 
 - `intervals` is how many half-hour intervals the API actually returned, `expected` is how many the slot needs (`hours × 2`). When they differ, the number is an average of less data — the UI shows `4 z 4`, so nothing is hidden.
@@ -300,14 +349,14 @@ Nothing touches the real Carbon Intensity API or the real database: `fetch` is r
 
 The rule I followed: **test what is easy to get subtly wrong and expensive when wrong**, and skip code that only moves data from A to B.
 
-| Test file | What it covers | Why it matters |
-| :--- | :--- | :--- |
-| `backend/tests/reservationRules.test.ts` | `hours` = 1…6 accepted, `0/7/-1/2.5/NaN` rejected; start exactly "now" allowed, a minute ago not; overlap in both directions, touching slots are **not** an overlap | A wrong comparison blocks a free charger or double-books a busy one — the two things users complain about |
-| `backend/tests/chargerReservations.test.ts` | with a mocked `pg`: `400` without touching the DB, `409` when a clash exists (and no `INSERT`), exact SQL parameters, `23503`/`22P02` → `404`, `true`/`false` from `rowCount` | "This slot is already booked" is decided in code, not by the schema, so it needs its own test |
-| `backend/tests/bestChargingWindow.test.ts` | the two API boundaries (interval ending at `from`, interval starting at the window end), `hours=6` → 12 intervals, `clean: null` when there is no forecast, ties, window at the end of day two; plus `getCleanShare` — start rounded down to the half hour, the same boundaries, `hours=6` → 12 intervals, `null` for a date the API does not cover, `502` bubbling up | A wrong filter does not throw — it silently shifts the average and recommends the wrong window, and the same happens to the % shown in the booking form |
-| `backend/tests/energyMix.test.ts` | dividing by the intervals actually received (47 vs 48), rounding to one decimal, `clean` from only the five clean fuels, days sorted even if the API sends them shuffled | These are silent wrong numbers on a dashboard |
-| `frontend/tests/api.test.ts` | URL and query building, `POST` body and headers, `409/400/404` becoming `{ ok: false, status }` | It is the only file that knows the backend contract; a bug here breaks every screen |
-| `frontend/tests/Reservations.test.tsx` | clean-share preview (`40.6%` and `clean: null`), list refresh after booking and cancelling, every error message, cancel asks for confirmation and "no" calls nothing | These are the places where a bug changes what the user does |
+| Test file                                   | What it covers                                                                                                                                                                                                                                                                                                                                                         | Why it matters                                                                                                                                          |
+| :------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `backend/tests/reservationRules.test.ts`    | `hours` = 1…6 accepted, `0/7/-1/2.5/NaN` rejected; start exactly "now" allowed, a minute ago not; overlap in both directions, touching slots are **not** an overlap                                                                                                                                                                                                    | A wrong comparison blocks a free charger or double-books a busy one — the two things users complain about                                               |
+| `backend/tests/chargerReservations.test.ts` | with a mocked `pg`: `400` without touching the DB, `409` when a clash exists (and no `INSERT`), exact SQL parameters, `23503`/`22P02` → `404`, `true`/`false` from `rowCount`                                                                                                                                                                                          | "This slot is already booked" is decided in code, not by the schema, so it needs its own test                                                           |
+| `backend/tests/bestChargingWindow.test.ts`  | the two API boundaries (interval ending at `from`, interval starting at the window end), `hours=6` → 12 intervals, `clean: null` when there is no forecast, ties, window at the end of day two; plus `getCleanShare` — start rounded down to the half hour, the same boundaries, `hours=6` → 12 intervals, `null` for a date the API does not cover, `502` bubbling up | A wrong filter does not throw — it silently shifts the average and recommends the wrong window, and the same happens to the % shown in the booking form |
+| `backend/tests/energyMix.test.ts`           | dividing by the intervals actually received (47 vs 48), rounding to one decimal, `clean` from only the five clean fuels, days sorted even if the API sends them shuffled                                                                                                                                                                                               | These are silent wrong numbers on a dashboard                                                                                                           |
+| `frontend/tests/api.test.ts`                | URL and query building, `POST` body and headers, `409/400/404` becoming `{ ok: false, status }`                                                                                                                                                                                                                                                                        | It is the only file that knows the backend contract; a bug here breaks every screen                                                                     |
+| `frontend/tests/Reservations.test.tsx`      | clean-share preview (`40.6%` and `clean: null`), list refresh after booking and cancelling, every error message, cancel asks for confirmation and "no" calls nothing                                                                                                                                                                                                   | These are the places where a bug changes what the user does                                                                                             |
 
 ### What is not tested, on purpose
 
@@ -321,23 +370,31 @@ Sanity check: I broke the code on purpose (`<` → `<=` in the overlap rule and 
 
 ## Commands
 
-| Where | Command | What it does |
-| :--- | :--- | :--- |
-| `backend/` | `npm run dev` | Server with auto-reload |
-| `backend/` | `npm run db:schema` | Creates the tables |
-| `backend/` | `npm run db:seed` | Adds the five sample chargers (safe to repeat) |
-| `backend/` | `npm test` | Backend tests |
-| `backend/` | `npx tsc --noEmit` | Type-check only |
-| `frontend/` | `npm run dev` | Dev server |
-| `frontend/` | `npm test` | Frontend tests |
-| `frontend/` | `npm run build` | Type-check + production build |
-| `frontend/` | `npm run lint` | ESLint |
+| Where       | Command             | What it does                                   |
+| :---------- | :------------------ | :--------------------------------------------- |
+| `backend/`  | `npm run dev`       | Server with auto-reload                        |
+| `backend/`  | `npm run db:schema` | Creates the tables                             |
+| `backend/`  | `npm run db:seed`   | Adds the five sample chargers (safe to repeat) |
+| `backend/`  | `npm test`          | Backend tests                                  |
+| `backend/`  | `npx tsc --noEmit`  | Type-check only                                |
+| `frontend/` | `npm run dev`       | Dev server                                     |
+| `frontend/` | `npm test`          | Frontend tests                                 |
+| `frontend/` | `npm run build`     | Type-check + production build                  |
+| `frontend/` | `npm run lint`      | ESLint                                         |
 
 ---
 
-## Not done yet
+## Known limitations
 
-- **Deployment.** The app only runs locally for now; a new Vercel project is the next step.
 - **User accounts.** Everybody sees and can cancel everybody's reservations.
-- **A database-level overlap constraint**, as explained above.
-- **The forecast is short.** The Carbon Intensity API holds roughly the next 48 hours. If the last interval of the third day is missing, windows that would need it are skipped; the response reports the analysed range (`from`, `to`) and `missing`, and the UI shows a note only when `missing > 0`. Missing data is never filled with a made-up value.
+- **A database-level overlap constraint**, as explained in [Key design decisions](#key-design-decisions).
+- **The forecast is short, and how short depends on the time of day.** Task 2 asks for all of tomorrow and all of the day after, which is 24 to 72 hours ahead depending on when you look. The API's forecast does not reach that far: measured on `2026-12-07T23:25Z`, its last interval ended 51 hours ahead. So the end of the third day can be missing in one big piece, not just one half-hour. Same code, measured against the live API:
+
+  | requested range                                                      | intervals | `missing` |
+  | :------------------------------------------------------------------- | :-------- | :-------- |
+  | `12-08T00:00Z → 12-10T00:00Z` (what the app asks at 23:25 UTC)       | 96 / 96   | 0         |
+  | `12-09T00:00Z → 12-11T00:00Z` (what the app asks after UTC midnight) | 53 / 96   | 43        |
+
+  Any window that would need a missing half-hour is skipped. The response reports the range it really analysed (`from`, `to`) and how many intervals are absent (`missing`); the UI shows a note only when `missing > 0`; and a gap is never filled with a made-up value — the app analyses less data instead of inventing some.
+
+- **The API always answers with one interval more than you ask for.** For any `from → to` it also returns the half-hour that _contains_ `from`. A 96-interval request comes back as 97 rows, and that extra row belongs to today. That is why `fetchIntervals` drops everything before `from` — without that filter a window could start 30 minutes before "tomorrow 00:00".
